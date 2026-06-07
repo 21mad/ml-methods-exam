@@ -80,4 +80,14 @@ window.addEventListener("popstate", render);
 // Tutor wiring
 initTutor({ root, getTicket });
 
+// Register service worker for offline support (PWA). Only runs on http/https —
+// not on file:// (where SW is forbidden) and not on first-load failures.
+if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("./sw.js").catch((err) => {
+      console.warn("Service worker registration failed:", err);
+    });
+  });
+}
+
 render();

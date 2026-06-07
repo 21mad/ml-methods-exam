@@ -1,4 +1,4 @@
-import { getTickets, TOPICS } from "../content.js";
+import { getTickets, TOPICS, groupByTopic } from "../content.js";
 import { renderMarkdown } from "../markdown.js";
 import { getSrs, setSrs, get, set } from "../storage.js";
 import { initialState, nextState, isDue, intervalHints } from "../srs.js";
@@ -47,10 +47,13 @@ function saveState(card, state) {
   setSrs(card.deckKind, card.id, state);
 }
 
-function buildQueue(deck, filterTopic, mode) {
+function buildQueue(deck, filterTopic, filterTicket, mode) {
   const now = Date.now();
   let pool = deck;
-  if (filterTopic && filterTopic !== "all") {
+  if (filterTicket && filterTicket !== "all") {
+    const num = Number(filterTicket);
+    pool = pool.filter((c) => c.ticket.number === num);
+  } else if (filterTopic && filterTopic !== "all") {
     pool = pool.filter((c) => c.ticket.topic === filterTopic);
   }
   if (mode === "due") {
@@ -74,11 +77,16 @@ function shuffle(arr) {
   return out;
 }
 
+function escape(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+}
+
 export function mountFlashcards(env) {
   const { root, onUnmount } = env;
 
   let currentDeck = get("flash:deck", "ticket"); // "ticket" | "atom"
   let topicFilter = get("flash:topic", "all");
+  let ticketFilter = get("flash:ticket", "all"); // "all" | ticket number as string
   let queueMode = get("flash:mode", "due"); // "due" | "new" | "all"
   let queue = [];
   let position = 0;
@@ -93,6 +101,7 @@ export function mountFlashcards(env) {
         <button data-deck="atom">Атомы</button>
       </div>
       <select id="flash-topic"></select>
+      <select id="flash-ticket" title="Конкретный билет — атомы пойдут в естественном порядке"></select>
       <select id="flash-mode">
         <option value="due">К повторению</option>
         <option value="new">Новые</option>
@@ -106,9 +115,21 @@ export function mountFlashcards(env) {
   root.appendChild(layout);
 
   const topicSel = layout.querySelector("#flash-topic");
+  const ticketSel = layout.querySelector("#flash-ticket");
   const modeSel = layout.querySelector("#flash-mode");
   topicSel.innerHTML = `<option value="all">Все темы</option>` +
     Object.entries(TOPICS).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join("");
+  // Ticket selector — group by topic for navigability
+  let ticketOptions = `<option value="all">Все билеты</option>`;
+  for (const g of groupByTopic()) {
+    ticketOptions += `<optgroup label="${g.info.label}">`;
+    for (const t of g.items) {
+      ticketOptions += `<option value="${t.number}">№${String(t.number).padStart(2, "0")}. ${escape(t.title)}</option>`;
+    }
+    ticketOptions += `</optgroup>`;
+  }
+  ticketSel.innerHTML = ticketOptions;
+  ticketSel.value = ticketFilter;
   topicSel.value = topicFilter;
   modeSel.value = queueMode;
 
@@ -128,6 +149,11 @@ export function mountFlashcards(env) {
     set("flash:topic", topicFilter);
     rebuildQueue();
   });
+  ticketSel.addEventListener("change", () => {
+    ticketFilter = ticketSel.value;
+    set("flash:ticket", ticketFilter);
+    rebuildQueue();
+  });
   modeSel.addEventListener("change", () => {
     queueMode = modeSel.value;
     set("flash:mode", queueMode);
@@ -142,8 +168,12 @@ export function mountFlashcards(env) {
 
   function rebuildQueue() {
     const deck = currentDeck === "ticket" ? ticketDeck() : atomDeck();
-    queue = buildQueue(deck, topicFilter, queueMode);
-    queue = shuffle(queue);
+    queue = buildQueue(deck, topicFilter, ticketFilter, queueMode);
+    // When a specific ticket is selected, preserve source order (atoms 1, 2, 3... by author).
+    // For broad pools, randomize to avoid memorizing positions.
+    if (!(ticketFilter && ticketFilter !== "all")) {
+      queue = shuffle(queue);
+    }
     position = 0;
     revealed = false;
     renderStats(deck);
@@ -174,11 +204,30 @@ export function mountFlashcards(env) {
       return;
     }
     if (position >= queue.length) {
+      // Offer "next ticket" shortcut when atoms-by-ticket mode is active
+      let nextTicketBtn = "";
+      if (ticketFilter && ticketFilter !== "all") {
+        const cur = Number(ticketFilter);
+        if (cur < 33) {
+          nextTicketBtn = `<p><button id="flash-next-ticket" class="flash-show-btn">Перейти к билету ${cur + 1} →</button></p>`;
+        }
+      }
       wrap.innerHTML = `<div class="flash-empty">
         <h2>✅ Сессия завершена</h2>
         <p>Пройдено карточек: ${queue.length}.</p>
-        <p>Чтобы продолжить, обнови фильтр или нажми «Перемешать».</p>
+        ${nextTicketBtn}
+        <p style="color:var(--text-muted);font-size:13px">Или смени фильтр / нажми «Перемешать».</p>
       </div>`;
+      const nextBtn = wrap.querySelector("#flash-next-ticket");
+      if (nextBtn) {
+        nextBtn.addEventListener("click", () => {
+          const next = String(Number(ticketFilter) + 1);
+          ticketFilter = next;
+          ticketSel.value = next;
+          set("flash:ticket", ticketFilter);
+          rebuildQueue();
+        });
+      }
       return;
     }
     const card = queue[position];
